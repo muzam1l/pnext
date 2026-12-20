@@ -242,7 +242,7 @@ export function nextCompatAliasEntries(target: CompatAliasTarget): Record<string
 export function nextRequireAliases(): Record<string, string> {
   const nextRoot = path.resolve(import.meta.dirname, 'next')
   return withJsExtensionAliases({
-    'next/constants': path.join(nextRoot, 'constants.cjs'),
+    'next/constants': path.join(nextRoot, 'constants.require.cjs'),
   })
 }
 

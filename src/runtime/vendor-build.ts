@@ -2744,7 +2744,7 @@ async function decideVendorRefUncached(
     const resolved = coreAliases(config, target)[specifier] ?? firstAliasForSpecifier(specifier)
     if (!resolved) return undefined
     if (isRequire) {
-      // A CommonJS shim swap (`next/navigation` -> navigation.cjs) is the one
+      // A CommonJS shim swap (`next/navigation` -> navigation.require.cjs) is the one
       // alias the plugin BUNDLES; leave that build to the plugin.
       if (serverRequireAlias(specifier, resolved, 'require-call') !== resolved) return undefined
       const layerAliases =

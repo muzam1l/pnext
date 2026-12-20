@@ -15,8 +15,8 @@
 // `.cjs` external is left to Bun's native loader and stays synchronously
 // requirable. The same module as a `.ts` external is forced through that
 // transform, becomes an async module, and `require()` throws
-// "require() async module ... is unsupported". Same rule as constants.cjs /
-// navigation.cjs — see the note in src/compat/aliases.ts.
+// "require() async module ... is unsupported". Same rule as constants.require.cjs /
+// navigation.require.cjs — see the note in src/compat/aliases.ts.
 const WORK_UNIT_EXTERNAL = Symbol.for('pnext.workUnitExternal')
 /** @type {Record<PropertyKey, unknown>} */
 const root = globalThis
