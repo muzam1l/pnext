@@ -5954,6 +5954,8 @@ async function runSoftNavigation(href: string, options: SoftNavigateOptions = {}
       typeof __PNEXT_NEXT_ROUTER__ !== 'undefined' && !refreshLike && !options.freshSegments,
       options.pageRefresh === true,
     )
+    // Refocus in the swap's own turn: a key pressed while the destination mounts must still land.
+    restoreSwapFocus(focusedBeforeSwap)
     attachNavigationPaintHold(paintHold, paintHoldScrollTop, sequence)
     // A client root layout adopts and dissolves the page-slot markers during
     // mount. Resolve Next's segment scroll target against the freshly swapped

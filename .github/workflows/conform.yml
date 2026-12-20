@@ -79,19 +79,20 @@ jobs:
           cat report/report.md
           cat report/report.md >> "$GITHUB_STEP_SUMMARY"
           SUMMARY=$(head -1 report/report.md | sed 's/^[^ ]* //')
-          # The PR row shows this job's own check title: the pass/fail counts.
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/check-runs/${{ job.check_run_id }}" \
-            -f "output[title]=$SUMMARY" -F "output[summary]=@report/report.md" >/dev/null || true
           if [ "$CHECK" = conform ]; then
             head -1 report/report.md | grep -q '^✅' && PASS=1
           else
             [ "$CONCLUSION" = success ] && PASS=1
           fi
-          # A dispatched run's own check sits on the default branch: put the result on the PR head too.
+          # A dispatched run's own check sits on the default branch's head: report on the PR head and leave that check alone.
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$([ -n "${PASS:-}" ] && echo success || echo failure)" \
-              -f context="$CHECK" -f description="${SUMMARY:0:140}" -f target_url="$RUN_URL" >/dev/null || true
+              -f context="$CHECK" -f description="${SUMMARY:0:140}" -f target_url="$RUN_URL" >/dev/null
+            exit 0
           fi
+          # The PR row shows this job's own check title: the pass/fail counts.
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/check-runs/${{ job.check_run_id }}" \
+            -f "output[title]=$SUMMARY" -F "output[summary]=@report/report.md" >/dev/null || true
           if [ -n "${PASS:-}" ]; then echo "::notice title=$CHECK::$SUMMARY"; else echo "::error title=$CHECK::$SUMMARY"; exit 1; fi
 
       - name: Cancel workspace run
