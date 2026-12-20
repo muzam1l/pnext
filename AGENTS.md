@@ -24,4 +24,4 @@ pnext is a small, fast framework on Preact. Core (`src/` outside `compat/`) stay
 - Tests live in the private repo `pnext-workspace` (this repo is its `pnext/` submodule; locally `../`):
   - `tests/` is the native suite: `bun run test` from the workspace root, never bare `bun test`. Every behavior change gets a fast test asserting behavior, not Next-specific strings.
   - `conform/` runs Next.js's own e2e suite against pnext: `bun conform/run.ts <suite-pattern>`.
-- On a PR, the native suite runs on every push from maintainers (guest PRs after the `ok-to-test` label) and the conform fold on the `conform` label; both report as `tests` and `conform` checks. A workspace branch named like the PR branch runs instead of workspace `main`, so test changes can ride along.
+- On a PR from a branch of this repo, the native suite runs on every push and the conform fold on the `conform` label; both report as `tests` and `conform` checks. A fork PR gets neither on its own: a maintainer runs the `tests` or `conform` workflow with the PR number. A workspace branch named like the PR branch runs instead of workspace `main`, so test changes can ride along.

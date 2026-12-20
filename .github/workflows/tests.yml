@@ -1,39 +1,49 @@
-# Native test suite: every push from an owner, member or collaborator; a guest PR once a maintainer adds `ok-to-test`.
+# Native test suite: every push to a PR from a branch of this repository.
 # Runs in muzam1l/pnext-workspace on the branch named like the PR branch, else main, and passes only when every test passes.
-# pull_request_target so fork PRs get secrets; nothing here checks out or runs PR code.
+# A fork PR's run gets no secrets, so a maintainer runs this workflow with the PR number instead.
 name: tests
 
-# No `labeled` here: a skipped run from any other label would replace this check's real result on the PR.
-# The guest `ok-to-test` label calls this workflow from ok-to-test.yml.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize]
-  workflow_call:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Pull request number'
+        required: true
 
 permissions:
   checks: write
+  statuses: write
+  pull-requests: read
 
 jobs:
   tests:
     if: >-
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
-      || contains(github.event.pull_request.labels.*.name, 'ok-to-test')
+      github.event_name == 'workflow_dispatch'
+      || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 180
     concurrency:
-      group: tests-${{ github.event.pull_request.number }}
+      group: tests-${{ inputs.pr || github.event.pull_request.number }}
       cancel-in-progress: true
     env:
       GH_REPO: muzam1l/pnext-workspace
       CHECK: tests
-      SHA: ${{ github.event.pull_request.head.sha }}
+      PR: ${{ inputs.pr || github.event.pull_request.number }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - name: Resolve PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,headRefName \
+            --jq '"SHA=\(.headRefOid)\nHEAD_REF=\(.headRefName)"' >> "$GITHUB_ENV"
+
       - name: Run in pnext-workspace
         env:
           GH_TOKEN: ${{ secrets.WORKSPACE_TOKEN }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          KEY: pnext-pr${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          KEY: pnext-pr${{ env.PR }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           # Run on the workspace branch named like the PR branch; if it doesn't exist, run on main.
           dispatch() { gh workflow run "$CHECK.yml" --ref "$1" -f pnext_sha="$SHA" -f run_key="$KEY"; }
@@ -76,6 +86,11 @@ jobs:
             head -1 report/report.md | grep -q '^✅' && PASS=1
           else
             [ "$CONCLUSION" = success ] && PASS=1
+          fi
+          # A dispatched run's own check sits on the default branch: put the result on the PR head too.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$([ -n "${PASS:-}" ] && echo success || echo failure)" \
+              -f context="$CHECK" -f description="${SUMMARY:0:140}" -f target_url="$RUN_URL" >/dev/null || true
           fi
           if [ -n "${PASS:-}" ]; then echo "::notice title=$CHECK::$SUMMARY"; else echo "::error title=$CHECK::$SUMMARY"; exit 1; fi
 

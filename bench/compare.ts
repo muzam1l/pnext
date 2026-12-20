@@ -24,6 +24,8 @@ interface Metric {
   format: (value: number | undefined) => string
   /** Run-to-run noise on one runner, in percent; a bigger move is called out. */
   noise: number
+  /** Smallest move the harness resolves, in the metric's unit; a smaller one is never called out. */
+  step?: number
   /** How the Next.js ratio reads: "4x faster", "3x less". */
   versus: string
 }
@@ -40,7 +42,8 @@ const METRICS: Metric[] = [
   time('Dev server ready', r => r.devReadyMs),
   time('First page, cold', r => r.firstHtmlMs),
   time('Warm request (dev)', r => r.warmMs),
-  time('Hot reload', r => r.hmrMs),
+  // measureHmr polls every 10 ms.
+  { ...time('Hot reload', r => r.hmrMs), step: 10 },
   time('Production build', r => r.buildMs),
   time('Production server start', r => r.startReadyMs),
   time('Warm request (prod)', r => r.startWarmMs),
@@ -113,16 +116,16 @@ const percent = (value: number | undefined) => {
 }
 
 /** Worse than base by more than run-to-run noise; every metric here is lower-is-better. */
-const regressed = (deltas: (number | undefined)[], noise: number) =>
-  deltas.some(value => known(value) && value >= noise)
+const regressed = (deltas: (number | undefined)[], noise: number[]) =>
+  deltas.some((value, index) => known(value) && value >= noise[index]!)
 
-const deltaCell = (deltas: (number | undefined)[], noise: number) => {
+const deltaCell = (deltas: (number | undefined)[], noise: number[]) => {
   const text = deltas.map(percent).join(' / ')
   return regressed(deltas, noise) ? `**${text}**` : text
 }
 
 /** ✅ within noise or better, ⚠️ regressed, ❔ not measured. */
-const mark = (deltas: (number | undefined)[], noise: number) =>
+const mark = (deltas: (number | undefined)[], noise: number[]) =>
   !deltas.some(known) ? '❔' : regressed(deltas, noise) ? '⚠️' : '✅'
 
 const OPPOSITE: Record<string, string> = { faster: 'slower', less: 'more', smaller: 'larger' }
@@ -175,11 +178,14 @@ for (const metric of METRICS) {
     return known(theirs) && known(ours) && theirs > 0 && ours > 0 ? theirs / ours : undefined
   })
   const deltas = FIXTURES.map((_, index) => delta(before[index], after[index]))
+  const noise = FIXTURES.map((_, index) =>
+    (after[index] ?? NaN) - (before[index] ?? NaN) < (metric.step ?? 0) ? Infinity : metric.noise,
+  )
   headline.push([
-    `${mark(deltas, metric.noise)} ${metric.label}`,
+    `${mark(deltas, noise)} ${metric.label}`,
     range(before, metric.format),
     range(after, metric.format),
-    deltaCell(deltas, metric.noise),
+    deltaCell(deltas, noise),
     versusCell(versusNext, metric.versus),
   ])
   FIXTURES.forEach((fixture, index) =>
@@ -188,7 +194,7 @@ for (const metric of METRICS) {
       fixture,
       metric.format(before[index]),
       metric.format(after[index]),
-      deltaCell([deltas[index]], metric.noise),
+      deltaCell([deltas[index]], [noise[index]!]),
       versusCell([versusNext[index]], metric.versus),
     ]),
   )
@@ -210,18 +216,18 @@ for (const [name, label] of Object.entries(RUNG_LABELS)) {
   const after = head.runtime.find(item => item.name === name)
   const deltas = [delta(before?.gzip, after?.gzip)]
   headline.push([
-    `${mark(deltas, 1)} ${label}`,
+    `${mark(deltas, [1])} ${label}`,
     bytes(before?.gzip),
     bytes(after?.gzip),
-    deltaCell(deltas, 1),
+    deltaCell(deltas, [1]),
     '—',
   ])
   ladder.push([
     label,
     `${bytes(before?.gzip)} / ${bytes(after?.gzip)}`,
-    deltaCell(deltas, 1),
+    deltaCell(deltas, [1]),
     `${bytes(before?.deferredGzip)} / ${bytes(after?.deferredGzip)}`,
-    deltaCell([delta(before?.deferredGzip, after?.deferredGzip)], 1),
+    deltaCell([delta(before?.deferredGzip, after?.deferredGzip)], [1]),
   ])
 }
 
