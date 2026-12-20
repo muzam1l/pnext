@@ -284,7 +284,7 @@ export function registerBundlerExtensions(config: ResolvedConfig): void {
   const nextRoot = path.resolve(import.meta.dirname, '..', 'next')
   const requireAliases = {
     ...nextRequireAliases(),
-    'next/router': path.join(nextRoot, 'router.cjs'),
+    'next/router': path.join(nextRoot, 'router.require.cjs'),
   }
   registerClientSourceTransforms(
     withSniff(

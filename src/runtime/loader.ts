@@ -960,10 +960,10 @@ export function serverRequireAlias(
 ): string {
   if (kind !== 'require-call') return target
   if (specifier === 'next/navigation' && /[\\/]navigation(?:\.react-server)?\.ts$/.test(target)) {
-    return path.join(path.dirname(target), 'navigation.cjs')
+    return path.join(path.dirname(target), 'navigation.require.cjs')
   }
   if (specifier === 'next/router' && target.endsWith(`${path.sep}router.ts`)) {
-    return path.join(path.dirname(target), 'router.cjs')
+    return path.join(path.dirname(target), 'router.require.cjs')
   }
   return target
 }

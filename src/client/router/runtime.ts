@@ -5323,6 +5323,7 @@ export function navStateKey(state: DocumentNavState): string {
 // abandons the moment a newer navigation supersedes it.
 let navigationSequence = 0
 let suppressImmediateRefresh = false
+let slotlessPageKey: string | undefined
 let nextTransitionPrefetchIntent: 'full' | null = null
 /** Current navigation generation, exposed so DOM-level paint tests retain the stale-work guard. */
 export function currentNavigationSequence(): number {
@@ -5857,11 +5858,14 @@ async function runSoftNavigation(href: string, options: SoftNavigateOptions = {}
   // connected. Forward navigations retain the explicit pass so their cleanup can
   // snapshot the departing page before the swap.
   const unmountSlotlessPage = slotlessClientRootLayout && !activityBfcacheEnabled() && !options.pop
-  if (unmountSlotlessPage) {
-    keySlotlessClientPage(
-      doc,
-      `${targetUrl.pathname}${targetUrl.search}|${historyBfcacheId() ?? ''}`,
-    )
+  // A refresh re-renders the live route entry, so it reuses that entry's key (none after hydration).
+  if (!refreshLike || options.remount) {
+    slotlessPageKey = unmountSlotlessPage
+      ? `${targetUrl.pathname}${targetUrl.search}|${historyBfcacheId() ?? ''}`
+      : undefined
+  }
+  if (unmountSlotlessPage && slotlessPageKey !== undefined) {
+    keySlotlessClientPage(doc, slotlessPageKey)
   }
   const preservedPage =
     keptPageSlot ??
@@ -5950,6 +5954,8 @@ async function runSoftNavigation(href: string, options: SoftNavigateOptions = {}
       typeof __PNEXT_NEXT_ROUTER__ !== 'undefined' && !refreshLike && !options.freshSegments,
       options.pageRefresh === true,
     )
+    // Refocus in the swap's own turn: a key pressed while the destination mounts must still land.
+    restoreSwapFocus(focusedBeforeSwap)
     attachNavigationPaintHold(paintHold, paintHoldScrollTop, sequence)
     // A client root layout adopts and dissolves the page-slot markers during
     // mount. Resolve Next's segment scroll target against the freshly swapped
