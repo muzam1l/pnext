@@ -66,7 +66,7 @@ export async function writeVercelOutput(
   const functionPath = path.join(outputPath, 'functions', `${SERVER_FUNCTION}.func`)
   await writeServerFunction(config.outPath, manifest, functionPath, log)
 
-  await log.step('copy static files', () =>
+  const cdnFiles = await log.step('copy static files', () =>
     copyStaticFiles(
       staticPath,
       path.join(outputPath, 'static'),
@@ -74,7 +74,22 @@ export async function writeVercelOutput(
     ),
   )
   const overrides = await staticOverrides(staticPath, staticFiles)
-  const proxy = await proxyRoutes(config)
+  const fileHeaders = new Map<string, Headers>()
+  for (const [relative, metadata] of Object.entries(staticFiles)) {
+    const extra = routeHeaders(metadata)
+    if (extra.length > 0 && canServeStaticOnVercel(metadata))
+      fileHeaders.set(relative, new Headers(extra))
+  }
+  const aliased = compatStaticNames(config, outputPath)
+  const functionFiles = nextCompatEnabled(config)
+    ? await applyConfigHeaders(config, cdnFiles, fileHeaders, aliased)
+    : []
+  const proxy = [
+    ...(await proxyRoutes(config)),
+    ...routeSources(functionFiles.map(servedPathPattern), source => `^/(?:${source})$`).map(
+      src => ({ src, dest: `/${SERVER_FUNCTION}` }),
+    ),
+  ]
   await log.step('drop public files from the function', () =>
     dropPublicFiles(
       config.publicPath,
@@ -90,13 +105,13 @@ export async function writeVercelOutput(
     // but it is copied to the CDN at `static/assets/*`. Rewrite before `handle: filesystem` so the
     // CDN serves those bytes itself - without it every stylesheet and chunk fell through to the
     // server function: served, but at function cost with no edge cache.
-    ...compatStaticRewrite(config, outputPath),
+    ...compatStaticRewrite(aliased),
     // Every content-hashed build asset, exactly the set `pnext start` serves immutable.
     ...(await immutableAssetRoutes(staticPath, manifest.publicAssets)),
     // Proxy-matched paths go to the server function before the CDN filesystem
     // check — `pnext start` runs the proxy ahead of static files too.
     ...proxy,
-    ...staticHeaderRoutes(staticFiles),
+    ...staticHeaderRoutes(fileHeaders, cdnFiles, manifest.publicAssets),
     { handle: 'filesystem' },
     { src: '^/.*$', dest: `/${SERVER_FUNCTION}` },
   ]
@@ -141,15 +156,21 @@ async function emptyDir(dir: string) {
  * also a REAL output path (`media/*` from the static-media mirror, `pnext/_buildManifest.js`), and
  * a blanket rewrite would point those at an `assets/` twin that does not exist.
  */
-function compatStaticRewrite(config: ResolvedConfig, outputPath: string) {
-  if (!nextCompatEnabled(config)) return []
-  const staticDir = path.join(outputPath, 'static')
-  const names = readdirSyncSafe(path.join(staticDir, 'assets'))
-    // A name that is ALSO a real `_next/static/<name>` must keep resolving to itself.
-    .filter(name => !existsSync(path.join(staticDir, '_next', 'static', name)))
+function compatStaticRewrite(names: string[]) {
   if (names.length === 0) return []
   const alternation = names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
   return [{ src: `^/_next/static/(${alternation})(/.*)?$`, dest: '/assets/$1$2', continue: true }]
+}
+
+/** The `assets/` entries the CDN also answers under Next's static path. */
+function compatStaticNames(config: ResolvedConfig, outputPath: string) {
+  if (!nextCompatEnabled(config)) return []
+  const staticDir = path.join(outputPath, 'static')
+  return (
+    readdirSyncSafe(path.join(staticDir, 'assets'))
+      // A name that is ALSO a real `_next/static/<name>` must keep resolving to itself.
+      .filter(name => !existsSync(path.join(staticDir, '_next', 'static', name)))
+  )
 }
 
 function readdirSyncSafe(dir: string) {
@@ -435,19 +456,18 @@ async function copyStaticFiles(
   to: string,
   shouldCopy: (relative: string) => boolean = () => true,
 ) {
-  const files = (await listFiles(from)).filter(file =>
-    shouldCopy(toPosixPath(path.relative(from, file))),
-  )
+  const files = (await listFiles(from))
+    .map(file => toPosixPath(path.relative(from, file)))
+    .filter(shouldCopy)
   // One mkdir per directory, not per file, then link them all at once.
-  const directories = new Set(
-    files.map(file => path.dirname(path.join(to, path.relative(from, file)))),
-  )
+  const directories = new Set(files.map(file => path.dirname(path.join(to, file))))
   await Promise.all([...directories].map(dir => mkdir(dir, { recursive: true })))
   await Promise.all(
     files.map(file =>
-      copyFile(file, path.join(to, path.relative(from, file)), constants.COPYFILE_FICLONE),
+      copyFile(path.join(from, file), path.join(to, file), constants.COPYFILE_FICLONE),
     ),
   )
+  return files
 }
 
 async function staticOverrides(
@@ -480,8 +500,15 @@ async function immutableAssetRoutes(publicDir: string, publicAssets: string[] = 
           .map(file => toPosixPath(path.relative(publicDir, file)))
           .filter(relative => !app.has(relative) && immutableAssetPath(relative))
       : []
-  const patterns = immutableAssetPatterns(built, publicAssets)
-  return routeSources(patterns, source => `^/(?:${source})$`).map(src => ({
+  const appDirs = new Set(publicAssets.flatMap(ancestorDirs))
+  const collapses = (dir: string) => !appDirs.has(dir)
+  const patterns = [
+    ...immutableAssetPrefixes()
+      .filter(collapses)
+      .map(prefix => `${escapeRegex(prefix)}.+`),
+    ...immutableAssetPatterns(built, collapses),
+  ]
+  return routeSources([...new Set(patterns)], source => `^/(?:${source})$`).map(src => ({
     src,
     headers: { 'cache-control': immutableCacheControl },
     continue: true,
@@ -489,22 +516,19 @@ async function immutableAssetRoutes(publicDir: string, publicAssets: string[] = 
   }))
 }
 
-/**
- * Whole immutable prefixes that hold no app public file; under the others, each build file collapsed
- * to its topmost folder below the prefix that holds no app public file, else its exact name.
- */
-function immutableAssetPatterns(built: string[], publicAssets: string[]) {
-  const appDirs = new Set(publicAssets.flatMap(ancestorDirs))
-  const prefixes = [...new Set(immutableAssetPrefixes())]
-  const patterns = prefixes
-    .filter(prefix => !appDirs.has(prefix))
-    .map(prefix => `${escapeRegex(prefix)}.+`)
-  for (const relative of built) {
+/** Each file collapsed to its topmost folder from its immutable prefix down that `collapses`, else `exact`. */
+function immutableAssetPatterns(
+  files: string[],
+  collapses: (dir: string) => boolean,
+  exact = (relative: string) => escapeRegex(requestPath(relative)),
+) {
+  const prefixes = immutableAssetPrefixes()
+  const patterns = files.map(relative => {
     const prefix = prefixes.find(prefix => relative.startsWith(prefix))
-    if (!prefix || !appDirs.has(prefix)) continue
-    const dir = ancestorDirs(relative).find(dir => dir.length > prefix.length && !appDirs.has(dir))
-    patterns.push(dir ? `${escapeRegex(requestPath(dir))}.+` : escapeRegex(requestPath(relative)))
-  }
+    const dir =
+      prefix && ancestorDirs(relative).find(dir => dir.length >= prefix.length && collapses(dir))
+    return dir ? `${escapeRegex(requestPath(dir))}.+` : exact(relative)
+  })
   return [...new Set(patterns)]
 }
 
@@ -575,23 +599,81 @@ function routeHeaders(metadata: StaticFileMetadata) {
 // Keeps each route pattern well inside Vercel's route size limits.
 const maxRouteSourceLength = 2000
 
+/** Overlays next.config `headers()` on each CDN file's headers; returns the files only the function answers right. */
+async function applyConfigHeaders(
+  config: ResolvedConfig,
+  cdnFiles: string[],
+  fileHeaders: Map<string, Headers>,
+  aliased: string[],
+) {
+  const { loadCompatHeaders, resolveCompatHeaders } =
+    await import('../../compat/next/config-headers')
+  const rules = await loadCompatHeaders(config.root)
+  const conditional = rules.filter(rule => rule.has.length > 0 || rule.missing.length > 0)
+  const inApp = rules.filter(rule => !conditional.includes(rule) && !rule.outsideBasePath)
+  const raw = rules.filter(rule => !conditional.includes(rule) && rule.outsideBasePath)
+  const functionFiles: string[] = []
+  for (const relative of cdnFiles) {
+    // Compat documents request build output under Next's static path.
+    const [, name] = /^assets\/([^/]+)/.exec(relative) ?? []
+    const served = name && aliased.includes(name) ? `_next/static/${relative.slice(7)}` : relative
+    const pathname = `/${requestPath(served).replace(/(?:^|\/)index\.html$/, '')}`
+    const rawPath = `${config.basePath}${pathname}`
+    const pairs = [...resolveCompatHeaders(inApp, pathname), ...resolveCompatHeaders(raw, rawPath)]
+    if (
+      conditional.some(rule => rule.regex.test(rule.outsideBasePath ? rawPath : pathname)) ||
+      pairs.some(({ key }) => functionOnlyHeaders.has(key.toLowerCase()))
+    ) {
+      functionFiles.push(relative)
+      fileHeaders.delete(relative)
+      continue
+    }
+    if (pairs.length === 0) continue
+    const headers = fileHeaders.get(relative) ?? new Headers()
+    for (const { key, value } of pairs) headers.set(key, value)
+    fileHeaders.set(relative, headers)
+  }
+  return functionFiles
+}
+
 /**
  * Route headers for the CDN-served static files whose headers an override cannot carry, so the CDN
- * answers with what `pnext start` sends. Files sharing a header set share a route.
+ * answers with what `pnext start` sends. A header set shares a route; its build-asset folders collapse.
  */
-function staticHeaderRoutes(staticFiles: Record<string, StaticFileMetadata>) {
-  const groups = new Map<string, { headers: Record<string, string>; patterns: string[] }>()
-  for (const [relative, metadata] of Object.entries(staticFiles)) {
-    const extra = routeHeaders(metadata)
-    if (extra.length === 0 || !canServeStaticOnVercel(metadata)) continue
-    const headers = Object.fromEntries(new Headers(extra))
+function staticHeaderRoutes(
+  fileHeaders: Map<string, Headers>,
+  cdnFiles: string[],
+  publicAssets: string[] = [],
+) {
+  const groups = new Map<string, { headers: Record<string, string>; files: string[] }>()
+  const keys = new Map<string, string>()
+  for (const [relative, fileHeader] of fileHeaders) {
+    const headers = Object.fromEntries(fileHeader)
     const key = JSON.stringify(headers)
-    const group = groups.get(key) ?? { headers, patterns: [] }
+    const group = groups.get(key) ?? { headers, files: [] }
     groups.set(key, group)
-    group.patterns.push(servedPathPattern(relative))
+    group.files.push(relative)
+    keys.set(relative, key)
   }
-  return [...groups.values()].flatMap(({ headers, patterns }) =>
-    routeSources(patterns, source => `^/(?:${source})$`).map(src => ({
+  // Folder -> the one header set of every CDN file under it, null when mixed.
+  const dirKeys = new Map<string, string | null>()
+  for (const relative of cdnFiles) {
+    const key = keys.get(relative) ?? ''
+    for (const dir of ancestorDirs(relative)) {
+      const seen = dirKeys.get(dir)
+      dirKeys.set(dir, seen === undefined || seen === key ? key : null)
+    }
+  }
+  const appDirs = new Set(publicAssets.flatMap(ancestorDirs))
+  return [...groups].flatMap(([key, { headers, files }]) =>
+    routeSources(
+      immutableAssetPatterns(
+        files,
+        dir => dirKeys.get(dir) === key && !appDirs.has(dir),
+        servedPathPattern,
+      ),
+      source => `^/(?:${source})$`,
+    ).map(src => ({
       src,
       methods: ['GET', 'HEAD'],
       headers,

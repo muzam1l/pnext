@@ -5765,11 +5765,15 @@ async function runSoftNavigation(href: string, options: SoftNavigateOptions = {}
 
   if (!options.pop) {
     const bfcacheId = optimisticBfcacheId ?? nextBfcacheIdForNavigation(targetUrl, previousPathname)
+    // A refresh re-renders its own entry, so the entries the page pushed from it stay shallow.
+    const liveEntryId =
+      refreshLike && targetUrl.pathname === url.pathname ? historyState().__pnextEntry : undefined
     const entryState = {
       ...historyState(),
       // The shell push already minted this entry's id; keep it so the resolved
       // document lands on the entry the loading state opened.
-      __pnextEntry: (routerState.renderedEntryId = optimisticEntryId ?? newEntryId()),
+      __pnextEntry: (routerState.renderedEntryId =
+        optimisticEntryId ?? (typeof liveEntryId === 'string' ? liveEntryId : newEntryId())),
       [HISTORY_BFCACHE_ID_KEY]: bfcacheId,
     }
     // An optimistic shell push already opened this entry: replace it in place instead of
